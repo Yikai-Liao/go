@@ -304,6 +304,7 @@ type dbgVar struct {
 var debug struct {
 	cgocheck                 int32
 	clobberfree              int32
+	dct8minor                int32
 	containermaxprocs        int32
 	decoratemappings         int32
 	disablethp               int32
@@ -361,6 +362,7 @@ var dbgvars = []*dbgVar{
 	{name: "asyncpreemptoff", value: &debug.asyncpreemptoff},
 	{name: "cgocheck", value: &debug.cgocheck},
 	{name: "clobberfree", value: &debug.clobberfree},
+	{name: "dct8minor", value: &debug.dct8minor, def: 1},
 	{name: "containermaxprocs", value: &debug.containermaxprocs, def: 1},
 	{name: "dataindependenttiming", value: &debug.dataindependenttiming},
 	{name: "decoratemappings", value: &debug.decoratemappings, def: 1},

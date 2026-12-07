@@ -47,6 +47,9 @@ func atomicstorep(ptr unsafe.Pointer, new unsafe.Pointer) {
 		cgoCheckPtrWrite((*unsafe.Pointer)(ptr), new)
 	}
 	atomic.StorepNoWB(noescape(ptr), new)
+	if goexperiment.DCT8GC && new != nil {
+		dct8MarkCard(uintptr(ptr))
+	}
 }
 
 // atomic_storePointer is the implementation of internal/runtime/atomic.UnsafePointer.Store
@@ -70,7 +73,11 @@ func atomic_casPointer(ptr *unsafe.Pointer, old, new unsafe.Pointer) bool {
 	if goexperiment.CgoCheck2 {
 		cgoCheckPtrWrite(ptr, new)
 	}
-	return atomic.Casp1(ptr, old, new)
+	ok := atomic.Casp1(ptr, old, new)
+	if goexperiment.DCT8GC && ok && new != nil {
+		dct8MarkCard(uintptr(unsafe.Pointer(ptr)))
+	}
+	return ok
 }
 
 // Like above, but implement in terms of sync/atomic's uintptr operations.
@@ -90,6 +97,9 @@ func sync_atomic_StorePointer(ptr *unsafe.Pointer, new unsafe.Pointer) {
 		cgoCheckPtrWrite(ptr, new)
 	}
 	sync_atomic_StoreUintptr((*uintptr)(unsafe.Pointer(ptr)), uintptr(new))
+	if goexperiment.DCT8GC && new != nil {
+		dct8MarkCard(uintptr(unsafe.Pointer(ptr)))
+	}
 }
 
 //go:linkname sync_atomic_SwapUintptr sync/atomic.SwapUintptr
@@ -105,6 +115,9 @@ func sync_atomic_SwapPointer(ptr *unsafe.Pointer, new unsafe.Pointer) unsafe.Poi
 		cgoCheckPtrWrite(ptr, new)
 	}
 	old := unsafe.Pointer(sync_atomic_SwapUintptr((*uintptr)(noescape(unsafe.Pointer(ptr))), uintptr(new)))
+	if goexperiment.DCT8GC && new != nil {
+		dct8MarkCard(uintptr(unsafe.Pointer(ptr)))
+	}
 	return old
 }
 
@@ -120,5 +133,9 @@ func sync_atomic_CompareAndSwapPointer(ptr *unsafe.Pointer, old, new unsafe.Poin
 	if goexperiment.CgoCheck2 {
 		cgoCheckPtrWrite(ptr, new)
 	}
-	return sync_atomic_CompareAndSwapUintptr((*uintptr)(noescape(unsafe.Pointer(ptr))), uintptr(old), uintptr(new))
+	ok := sync_atomic_CompareAndSwapUintptr((*uintptr)(noescape(unsafe.Pointer(ptr))), uintptr(old), uintptr(new))
+	if goexperiment.DCT8GC && ok && new != nil {
+		dct8MarkCard(uintptr(unsafe.Pointer(ptr)))
+	}
+	return ok
 }

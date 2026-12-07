@@ -164,6 +164,8 @@ func writebarrier(f *ssa.Func) {
 	const maxEntries = 8
 
 	var sb, sp, wbaddr, const0 *ssa.Value
+	var dct8CardsAddr, dct8One8, dct8Shift13, dct8Mask *ssa.Value
+	var dct8MarkCardRangeSym *obj.LSym
 	var cgoCheckPtrWrite, cgoCheckMemmove *obj.LSym
 	var wbZero, wbMove *obj.LSym
 	var stores, after []*ssa.Value
@@ -207,6 +209,18 @@ func writebarrier(f *ssa.Func) {
 			if buildcfg.Experiment.CgoCheck2 {
 				cgoCheckPtrWrite = f.Fe.Syslook("cgoCheckPtrWrite")
 				cgoCheckMemmove = f.Fe.Syslook("cgoCheckMemmove")
+			}
+			if buildcfg.Experiment.DCT8GC {
+				dct8CardsSym := f.Fe.Syslook("dct8Cards")
+				dct8CardsAddr = f.Entry.NewValue1A(initpos, ssaop.OpAddr, f.Config.Types.BytePtr, dct8CardsSym, sb)
+				dct8MarkCardRangeSym = f.Fe.Syslook("dct8MarkCardRange")
+				dct8One8 = f.ConstInt8(f.Config.Types.UInt8, 1)
+				dct8Shift13 = f.ConstInt64(f.Config.Types.UInt64, 13)
+				if f.Config.PtrSize == 8 {
+					dct8Mask = f.ConstInt64(f.Config.Types.Uintptr, (1<<21)-1)
+				} else {
+					dct8Mask = f.ConstInt32(f.Config.Types.Uintptr, (1<<21)-1)
+				}
 			}
 			const0 = f.ConstInt32(f.Config.Types.UInt32, 0)
 
@@ -485,6 +499,20 @@ func writebarrier(f *ssa.Func) {
 		}
 
 		// Do raw stores after merge point.
+		var lastCardDst *ssa.Value
+		emitDCT8Card := func(pos src.XPos, addr *ssa.Value) {
+			pUint := bEnd.NewValue2(pos, ssaop.OpConvert, cfgtypes.Uintptr, addr, mem)
+			var idx *ssa.Value
+			if f.Config.PtrSize == 8 {
+				idx = bEnd.NewValue2(pos, ssaop.OpRsh64Ux64, cfgtypes.Uintptr, pUint, dct8Shift13)
+				idx = bEnd.NewValue2(pos, ssaop.OpAnd64, cfgtypes.Uintptr, idx, dct8Mask)
+			} else {
+				idx = bEnd.NewValue2(pos, ssaop.OpRsh32Ux64, cfgtypes.Uintptr, pUint, dct8Shift13)
+				idx = bEnd.NewValue2(pos, ssaop.OpAnd32, cfgtypes.Uintptr, idx, dct8Mask)
+			}
+			cardPtr := bEnd.NewValue2(pos, ssaop.OpAddPtr, cfgtypes.BytePtr, dct8CardsAddr, idx)
+			mem = bEnd.NewValue3A(pos, ssaop.OpStore, types.TypeMem, cfgtypes.UInt8, cardPtr, dct8One8, mem)
+		}
 		for _, w := range stores {
 			pos := w.Pos
 			dst := w.Args[0]
@@ -499,6 +527,10 @@ func writebarrier(f *ssa.Func) {
 					mem = wbcall(pos, bEnd, cgoCheckPtrWrite, sp, mem, dst, val)
 				}
 				mem = bEnd.NewValue3A(pos, ssaop.OpStore, types.TypeMem, w.Aux, dst, val, mem)
+				if buildcfg.Experiment.DCT8GC && mightBeHeapPointer(val) && dst != lastCardDst {
+					emitDCT8Card(pos, dst)
+					lastCardDst = dst
+				}
 			case ssaop.OpZeroWB:
 				mem = bEnd.NewValue2I(pos, ssaop.OpZero, types.TypeMem, w.AuxInt, dst, mem)
 				mem.Aux = w.Aux
@@ -520,6 +552,23 @@ func writebarrier(f *ssa.Func) {
 				}
 				mem = bEnd.NewValue3I(pos, ssaop.OpMove, types.TypeMem, w.AuxInt, dst, src, mem)
 				mem.Aux = w.Aux
+				if buildcfg.Experiment.DCT8GC && w.AuxInt > 0 {
+					if w.AuxInt <= 8192 {
+						emitDCT8Card(pos, dst)
+						if w.AuxInt > f.Config.PtrSize {
+							endAddr := bEnd.NewValue1I(pos, ssaop.OpOffPtr, dst.Type, w.AuxInt-1, dst)
+							emitDCT8Card(pos, endAddr)
+						}
+					} else {
+						var sizVal *ssa.Value
+						if f.Config.PtrSize == 8 {
+							sizVal = f.ConstInt64(cfgtypes.Uintptr, w.AuxInt)
+						} else {
+							sizVal = f.ConstInt32(cfgtypes.Uintptr, int32(w.AuxInt))
+						}
+						mem = wbcall(pos, bEnd, dct8MarkCardRangeSym, sp, mem, dst, sizVal)
+					}
+				}
 			case ssaop.OpVarDef, ssaop.OpVarLive:
 				mem = bEnd.NewValue1A(pos, w.Op, types.TypeMem, w.Aux, mem)
 			case ssaop.OpStore:

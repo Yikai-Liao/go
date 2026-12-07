@@ -193,6 +193,8 @@ func InitConfig(config *ssa.Config) {
 	ir.Syms.Typedmemmove = typecheck.LookupRuntimeFunc("typedmemmove")
 	ir.Syms.Udiv = typecheck.LookupRuntimeVar("udiv")                 // asm func with special ABI
 	ir.Syms.WriteBarrier = typecheck.LookupRuntimeVar("writeBarrier") // struct { bool; ... }
+	ir.Syms.DCT8Cards = typecheck.LookupRuntimeVar("dct8Cards")
+	ir.Syms.DCT8MarkCardRange = typecheck.LookupRuntimeFunc("dct8MarkCardRange")
 	ir.Syms.Zerobase = typecheck.LookupRuntimeVar("zerobase")
 	ir.Syms.ZeroVal = typecheck.LookupRuntimeVar("zeroVal")
 
@@ -8153,6 +8155,10 @@ func (e *ssafn) Syslook(name string) *obj.LSym {
 		return ir.Syms.Goschedguarded
 	case "writeBarrier":
 		return ir.Syms.WriteBarrier
+	case "dct8Cards":
+		return ir.Syms.DCT8Cards
+	case "dct8MarkCardRange":
+		return ir.Syms.DCT8MarkCardRange
 	case "wbZero":
 		return ir.Syms.WBZero
 	case "wbMove":

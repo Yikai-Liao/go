@@ -38,6 +38,7 @@ package runtime
 
 import (
 	"internal/goarch"
+	"internal/goexperiment"
 	"internal/runtime/atomic"
 	"internal/runtime/gc"
 	"internal/runtime/gc/scan"
@@ -271,8 +272,12 @@ func tryDeferToSpanScan(p uintptr, gcw *gcWork) bool {
 	if ha == nil {
 		return false
 	}
-	pageIdx := ((p / pageSize) / 8) % uintptr(len(ha.pageInUse))
-	pageMask := byte(1 << ((p / pageSize) % 8))
+	arenaPage := (p / pageSize) % uintptr(pagesPerArena)
+	pageIdx := arenaPage / 8
+	pageMask := byte(1 << (arenaPage % 8))
+	if goexperiment.DCT8GC && work.dct8Minor && ha.pageFullOld[pageIdx]&pageMask != 0 {
+		return true
+	}
 	if ha.pageUseSpanInlineMarkBits[pageIdx]&pageMask == 0 {
 		return false
 	}
@@ -281,6 +286,11 @@ func tryDeferToSpanScan(p uintptr, gcw *gcWork) bool {
 	base := alignDown(p, gc.PageSize)
 	q := spanInlineMarkBitsFromBase(base)
 	objIndex := uint16((uint64(p-base) * uint64(gc.SizeClassToDivMagic[q.class.sizeclass()])) >> 32)
+	if goexperiment.DCT8GC && work.dct8Minor && ha.pageOld[pageIdx]&pageMask != 0 {
+		if ha.spans[arenaPage].allocBitsForIndex(uintptr(objIndex)).isMarked() {
+			return true
+		}
+	}
 
 	// Set mark bit.
 	idx, mask := objIndex/8, uint8(1)<<(objIndex%8)
@@ -889,7 +899,12 @@ func scanSpan(p objptr, gcw *gcWork) {
 	// Check if we have enough density to make a dartboard scan
 	// worthwhile. If not, just do what scanobject does, but
 	// localized to the span, using the dartboard.
-	if !scan.HasFastScanSpanPacked() || objsMarked < int(nelems/8) {
+	usePacked := goexperiment.DCT8GC &&
+		scan.HasFastScanSpanPacked() &&
+		elemsize <= 64 &&
+		(elemsize&(elemsize-1)) == 0 &&
+		objsMarked >= int(nelems/4)
+	if !usePacked {
 		if debug.gctrace > 1 {
 			gcw.stats[spanclass.sizeclass()].spansSparseScanned++
 			gcw.stats[spanclass.sizeclass()].spanObjsSparseScanned += uint64(objsMarked)
@@ -919,6 +934,10 @@ func scanSpan(p objptr, gcw *gcWork) {
 	}
 
 	// Process all the pointers we just got.
+	if goexperiment.DCT8GC {
+		dct8GreyPtrSlice(gcw.ptrBuf[:nptrs], gcw)
+		return
+	}
 	for _, p := range gcw.ptrBuf[:nptrs] {
 		if !tryDeferToSpanScan(p, gcw) {
 			if obj, span, objIndex := findObject(p, 0, 0); obj != 0 {

@@ -19,6 +19,7 @@ package runtime
 
 import (
 	"internal/abi"
+	"internal/goexperiment"
 	"internal/runtime/atomic"
 	"internal/runtime/math"
 	"internal/runtime/sys"
@@ -392,6 +393,9 @@ func sendDirect(t *_type, wg *waitingG, src unsafe.Pointer) {
 	// No need for cgo write barrier checks because dst is always
 	// Go memory.
 	memmove(dst, src, t.Size_)
+	if goexperiment.DCT8GC && t.Pointers() {
+		dct8MarkCardRange(dst, t.PtrBytes)
+	}
 }
 
 func recvDirect(t *_type, wg *waitingG, dst unsafe.Pointer) {
@@ -401,6 +405,9 @@ func recvDirect(t *_type, wg *waitingG, dst unsafe.Pointer) {
 	src := wg.elem.get()
 	typeBitsBulkBarrier(t, uintptr(dst), uintptr(src), t.Size_)
 	memmove(dst, src, t.Size_)
+	if goexperiment.DCT8GC && t.Pointers() {
+		dct8MarkCardRange(dst, t.PtrBytes)
+	}
 }
 
 func closechan(c *hchan) {

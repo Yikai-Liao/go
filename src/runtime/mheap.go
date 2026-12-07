@@ -320,6 +320,10 @@ type heapArena struct {
 	// stored directly at the top end of the span's memory.
 	pageUseSpanInlineMarkBits [pagesPerArena / 8]uint8
 
+	// DCT8 generational sticky-mark bitmaps (1 bit per span first page).
+	pageOld     [pagesPerArena / 8]uint8
+	pageFullOld [pagesPerArena / 8]uint8
+
 	// checkmarks stores the debug.gccheckmark state. It is only
 	// used if debug.gccheckmark > 0 or debug.checkfinalizers > 0.
 	checkmarks *checkmarksMap
@@ -507,6 +511,7 @@ type mspan struct {
 	needzero              uint8         // needs to be zeroed before allocation
 	isUserArenaChunk      bool          // whether or not this span represents a user arena
 	allocCountBeforeCache uint16        // a copy of allocCount that is stored just before this span is cached
+	dct8OldCount          uint16        // number of sticky old objects surviving previous GC
 	elemsize              uintptr       // computed from sizeclass or from npages
 	limit                 uintptr       // end of data in span
 	speciallock           mutex         // guards specials list and changes to pinnerBits
@@ -1481,6 +1486,7 @@ func (h *mheap) initSpan(s *mspan, typ spanAllocType, spanclass spanClass, base,
 		}
 
 		// Initialize mark and allocation structures.
+		s.dct8OldCount = 0
 		s.freeindex = 0
 		s.freeIndexForScan = 0
 		s.allocCache = ^uint64(0) // all 1s indicating all free.
@@ -1747,6 +1753,7 @@ func (h *mheap) freeSpanLocked(s *mspan, typ spanAllocType) {
 		if gcUsesSpanInlineMarkBits(s.elemsize) {
 			atomic.And8(&arena.pageUseSpanInlineMarkBits[pageIdx], ^pageMask)
 		}
+		dct8ClearSpanOld(s)
 	default:
 		throw("mheap.freeSpanLocked - invalid span state")
 	}
@@ -1819,6 +1826,7 @@ func (span *mspan) init(base uintptr, npages uintptr) {
 	span.npages = npages
 	span.limit = base + npages*gc.PageSize // see go.dev/issue/74288; adjusted later for heap spans
 	span.allocCount = 0
+	span.dct8OldCount = 0
 	span.spanclass = 0
 	span.elemsize = 0
 	span.speciallock.key = 0

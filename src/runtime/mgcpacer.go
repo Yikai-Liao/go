@@ -208,7 +208,11 @@ type gcControllerState struct {
 	// includes the "scannable" parts of objects.
 	//
 	// Updated when the world is stopped.
-	lastHeapScan uint64
+	lastHeapScan        uint64
+	dct8LastMinorScan   uint64
+	dct8LastMajorScan   uint64
+	dct8LastMajorMarked uint64
+	dct8CycleStartLive  uint64
 
 	// lastStackScan is the number of bytes of stack that were scanned
 	// last GC cycle.
@@ -506,7 +510,15 @@ func (c *gcControllerState) revise() {
 
 	// The expected scan work is computed as the amount of bytes scanned last
 	// GC cycle (both heap and stack), plus our estimate of globals work for this cycle.
-	scanWorkExpected := int64(c.lastHeapScan + c.lastStackScan.Load() + c.globalsScan.Load())
+	expectedHeapScan := c.lastHeapScan
+	if goexperiment.DCT8GC {
+		if dct8IsMinorCycle() && c.dct8LastMinorScan > 0 {
+			expectedHeapScan = c.dct8LastMinorScan
+		} else if !dct8IsMinorCycle() && c.dct8LastMajorScan > 0 {
+			expectedHeapScan = c.dct8LastMajorScan
+		}
+	}
+	scanWorkExpected := int64(expectedHeapScan + c.lastStackScan.Load() + c.globalsScan.Load())
 
 	// maxScanWork is a worst-case estimate of the amount of scan work that
 	// needs to be performed in this GC cycle. Specifically, it represents
@@ -915,8 +927,28 @@ func (c *gcControllerState) releaseNextGCMarkWorker(pp *p) {
 func (c *gcControllerState) resetLive(bytesMarked uint64) {
 	c.heapMarked = bytesMarked
 	c.heapLive.Store(bytesMarked)
-	c.heapScan.Store(uint64(c.heapScanWork.Load()))
-	c.lastHeapScan = uint64(c.heapScanWork.Load())
+	scanWork := uint64(c.heapScanWork.Load())
+	c.heapScan.Store(scanWork + work.dct8SkippedScan.Load())
+	prevLive := c.heapMarked
+	if goexperiment.DCT8GC {
+		if work.dct8Minor {
+			c.dct8LastMinorScan = scanWork
+			// Adaptive nursery survival check:
+			// Adaptive generational gating:
+			// 1) If a single Minor GC promotes > 25% of Major live set (ring-buffer /
+			//    bulk-turnover phase), switch to Major GC for 4 cycles.
+			if prevLive > 0 && bytesMarked > prevLive+prevLive/4 {
+				work.dct8MajorCooldown = 4
+			} else if c.dct8LastMajorMarked > 0 && bytesMarked > c.dct8LastMajorMarked+c.dct8LastMajorMarked/4 {
+				// 2) Bound cumulative uncollected promotions to <= 25% of Major live set.
+				work.dct8HadFinRevived.Store(1)
+			}
+		} else {
+			c.dct8LastMajorScan = scanWork
+			c.dct8LastMajorMarked = bytesMarked
+		}
+	}
+	c.lastHeapScan = scanWork
 	c.lastStackScan.Store(uint64(c.stackScanWork.Load()))
 	c.triggered = ^uint64(0) // Reset triggered.
 
@@ -1292,7 +1324,11 @@ func (c *gcControllerState) commit(isSweepDone bool) {
 	// plus additional runway for non-heap sources of GC work.
 	gcPercentHeapGoal := ^uint64(0)
 	if gcPercent := c.gcPercent.Load(); gcPercent >= 0 {
-		gcPercentHeapGoal = c.heapMarked + (c.heapMarked+c.lastStackScan.Load()+c.globalsScan.Load())*uint64(gcPercent)/100
+		growthBase := c.heapMarked
+		if goexperiment.DCT8GC && c.dct8LastMajorMarked > 0 && c.dct8LastMajorMarked < growthBase {
+			growthBase = c.dct8LastMajorMarked
+		}
+		gcPercentHeapGoal = c.heapMarked + (growthBase+c.lastStackScan.Load()+c.globalsScan.Load())*uint64(gcPercent)/100
 	}
 	// Apply the minimum heap size here. It's defined in terms of gcPercent
 	// and is only updated by functions that call commit.
@@ -1324,7 +1360,33 @@ func (c *gcControllerState) commit(isSweepDone bool) {
 	// Furthermore, by setting the runway so that CPU resources are divided
 	// this way, assuming that the cons/mark ratio is correct, we make that
 	// division a reality.
-	c.runway.Store(uint64((c.consMark * (1 - gcGoalUtilization) / (gcGoalUtilization)) * float64(c.lastHeapScan+c.lastStackScan.Load()+c.globalsScan.Load())))
+	nextHeapScan := c.lastHeapScan
+	if goexperiment.DCT8GC {
+		nextCycle := work.cycles.Load() + 1
+		willRunMinor := debug.dct8minor != 0 &&
+			work.dct8HadFinRevived.Load() == 0 && work.dct8MajorCooldown == 0 &&
+			nextCycle > 1 && nextCycle%dct8MinorPeriod != 0
+		if willRunMinor {
+			if c.dct8LastMinorScan > 0 {
+				nextHeapScan = c.dct8LastMinorScan
+			}
+		} else if c.dct8LastMajorScan > 0 {
+			nextHeapScan = c.dct8LastMajorScan
+		}
+	}
+	rw := uint64((c.consMark * (1 - gcGoalUtilization) / (gcGoalUtilization)) * float64(nextHeapScan+c.lastStackScan.Load()+c.globalsScan.Load()))
+	if goexperiment.DCT8GC && !c.test && debug.dct8minor != 0 && work.dct8HadFinRevived.Load() == 0 && work.dct8MajorCooldown == 0 {
+		nextCycle := work.cycles.Load() + 1
+		if nextCycle > 1 && nextCycle%dct8MinorPeriod != 0 && gcPercentHeapGoal > c.heapMarked {
+			// Ensure at least 12.5% runway on Minor cycles so background workers finish
+			// sub-ms Minor GCs before mutators hit zero-headroom mark-assist throttling.
+			minRW := (gcPercentHeapGoal - c.heapMarked) / 8
+			if rw < minRW {
+				rw = minRW
+			}
+		}
+	}
+	c.runway.Store(rw)
 }
 
 // setGCPercent updates gcPercent. commit must be called after.

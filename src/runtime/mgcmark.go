@@ -465,6 +465,9 @@ func markrootSpans(gcw *gcWork, shard int) {
 			unlock(&s.speciallock)
 		}
 	}
+	if goexperiment.DCT8GC && work.dct8Minor {
+		dct8MarkRootOldSpans(gcw, shard)
+	}
 }
 
 // gcScanFinalizer scans the relevant parts of a finalizer special as a root.
@@ -472,13 +475,20 @@ func gcScanFinalizer(spf *specialfinalizer, s *mspan, gcw *gcWork) {
 	// Don't mark finalized object, but scan it so we retain everything it points to.
 
 	// A finalizer can be set for an inner byte of an object, find object beginning.
-	p := s.base() + spf.special.offset/s.elemsize*s.elemsize
+	objIdx := spf.special.offset / s.elemsize
+	p := s.base() + objIdx*s.elemsize
 
 	// Mark everything that can be reached from
 	// the object (but *not* the object itself or
 	// we'll never collect it).
 	if !s.spanclass.noscan() {
-		scanObject(p, gcw)
+		if goexperiment.DCT8GC && work.dct8Minor && s.dct8IsOldObj(objIdx) {
+			// Sticky old object: bytesMarked is already credited by dct8MarkRootOldSpans;
+			// scan its pointers via dct8ScanOldObject without double-counting bytesMarked.
+			dct8ScanOldObject(p, s, gcw)
+		} else {
+			scanObject(p, gcw)
+		}
 	}
 
 	// The special itself is also a root.
@@ -1663,6 +1673,9 @@ func greyobject(obj, base, off uintptr, span *mspan, gcw *gcWork, objIndex uintp
 	// obj should be start of allocation, and so must be at least pointer-aligned.
 	if obj&(goarch.PtrSize-1) != 0 {
 		throw("greyobject: obj not pointer-aligned")
+	}
+	if !useCheckmark && goexperiment.DCT8GC && work.dct8Minor && span.dct8IsOldObj(objIndex) {
+		return
 	}
 	mbits := span.markBitsForIndex(objIndex)
 

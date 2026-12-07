@@ -84,6 +84,7 @@ func ParseGOEXPERIMENT(goos, goarch, goexp string) (*ExperimentFlags, error) {
 		Dwarf5:                dwarf5Supported,
 		RandomizedHeapBase64:  true,
 		GreenTeaGC:            true,
+		DCT8GC:                true,
 		JSONv2:                true,
 		MapSplitGroup:         true,
 		GoListExportNewFormat: true,
@@ -175,6 +176,9 @@ func ParseGOEXPERIMENT(goos, goarch, goexp string) (*ExperimentFlags, error) {
 			return nil, fmt.Errorf("GOEXPERIMENT simd requires simdstable")
 		}
 		flags.SIMDStable = true
+	}
+	if !flags.GreenTeaGC {
+		flags.DCT8GC = false
 	}
 	return flags, nil
 }

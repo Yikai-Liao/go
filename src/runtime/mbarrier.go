@@ -157,14 +157,10 @@ func typedmemmove(typ *abi.Type, dst, src unsafe.Pointer) {
 		// bulkBarrierPreWrite.
 		bulkBarrierPreWrite(uintptr(dst), uintptr(src), typ.PtrBytes, typ)
 	}
-	// There's a race here: if some other goroutine can write to
-	// src, it may change some pointer in src after we've
-	// performed the write barrier but before we perform the
-	// memory copy. This safe because the write performed by that
-	// other goroutine must also be accompanied by a write
-	// barrier, so at worst we've unnecessarily greyed the old
-	// pointer that was in src.
 	memmove(dst, src, typ.Size_)
+	if goexperiment.DCT8GC && typ.Pointers() {
+		dct8MarkCardRange(dst, typ.PtrBytes)
+	}
 	if goexperiment.CgoCheck2 {
 		cgoCheckMemmove2(typ, dst, src, 0, typ.Size_)
 	}
@@ -254,6 +250,9 @@ func reflectcallmove(typ *_type, dst, src unsafe.Pointer, size uintptr, regs *ab
 		bulkBarrierPreWrite(uintptr(dst), uintptr(src), size, nil)
 	}
 	memmove(dst, src, size)
+	if goexperiment.DCT8GC && typ != nil && typ.Pointers() && size >= goarch.PtrSize {
+		dct8MarkCardRange(dst, size)
+	}
 
 	// Move pointers returned in registers to a place where the GC can see them.
 	for i := range regs.Ints {
@@ -324,6 +323,9 @@ func typedslicecopy(typ *_type, dstPtr unsafe.Pointer, dstLen int, srcPtr unsafe
 	// See typedmemmove for a discussion of the race between the
 	// barrier and memmove.
 	memmove(dstPtr, srcPtr, size)
+	if goexperiment.DCT8GC {
+		dct8MarkCardRange(dstPtr, size)
+	}
 	return n
 }
 

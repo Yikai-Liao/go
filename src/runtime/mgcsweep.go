@@ -571,13 +571,14 @@ func (sl *sweepLocked) sweep(preserve bool) bool {
 	//    If such object is not marked, we need to queue all finalizers at once.
 	// Both 1 and 2 are possible at the same time.
 	hadSpecials := s.specials != nil
+	hadFinRevived := false
 	siter := newSpecialsIter(s)
 	for siter.valid() {
 		// A finalizer can be set for an inner byte of an object, find object beginning.
 		objIndex := siter.s.offset / size
 		p := s.base() + objIndex*size
 		mbits := s.markBitsForIndex(objIndex)
-		if !mbits.isMarked() {
+		if !(mbits.isMarked() || dct8IsMinorOld(s, objIndex)) {
 			// This object is not marked and has at least one special record.
 			// Pass 1: see if it has a finalizer.
 			hasFinAndRevived := false
@@ -587,6 +588,7 @@ func (sl *sweepLocked) sweep(preserve bool) bool {
 					// Stop freeing of object if it has a finalizer.
 					mbits.setMarkedNonAtomic()
 					hasFinAndRevived = true
+					hadFinRevived = true
 					break
 				}
 			}
@@ -640,7 +642,7 @@ func (sl *sweepLocked) sweep(preserve bool) bool {
 		mbits := s.markBitsForBase()
 		abits := s.allocBitsForIndex(0)
 		for i := uintptr(0); i < uintptr(s.nelems); i++ {
-			if !mbits.isMarked() && (abits.index < uintptr(s.freeindex) || abits.isMarked()) {
+			if !(mbits.isMarked() || dct8IsMinorOld(s, i)) && (abits.index < uintptr(s.freeindex) || abits.isMarked()) {
 				x := s.base() + i*s.elemsize
 				if traceAllocFreeEnabled() {
 					trace := traceAcquire()
@@ -675,6 +677,7 @@ func (sl *sweepLocked) sweep(preserve bool) bool {
 	if gcUsesSpanInlineMarkBits(s.elemsize) {
 		s.moveInlineMarks(s.gcmarkBits)
 	}
+	dct8MergeOldMarks(s)
 
 	// Check for zombie objects.
 	if s.freeindex < s.nelems {
@@ -745,6 +748,7 @@ func (sl *sweepLocked) sweep(preserve bool) bool {
 	// Serialization point.
 	// At this point the mark bits are cleared and allocation ready
 	// to go so release the span.
+	dct8RecordSweptSpan(s, nalloc, hadFinRevived)
 	atomic.Store(&s.sweepgen, sweepgen)
 
 	if s.isUserArenaChunk {

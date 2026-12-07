@@ -72,6 +72,8 @@ type symsStruct struct {
 	Typedmemmove         *obj.LSym
 	Udiv                 *obj.LSym
 	WriteBarrier         *obj.LSym
+	DCT8Cards            *obj.LSym
+	DCT8MarkCardRange    *obj.LSym
 	Zerobase             *obj.LSym
 	ZeroVal              *obj.LSym
 	ARM64HasATOMICS      *obj.LSym

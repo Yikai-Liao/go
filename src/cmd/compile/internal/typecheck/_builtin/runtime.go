@@ -182,6 +182,10 @@ var writeBarrier struct {
 	alignme uint64
 }
 
+var dct8Cards [2097152]uint8
+
+func dct8MarkCardRange(ptr unsafe.Pointer, size uintptr)
+
 // *byte is really *runtime.Type
 func typedmemmove(typ *byte, dst *any, src *any)
 func typedmemclr(typ *byte, dst *any)

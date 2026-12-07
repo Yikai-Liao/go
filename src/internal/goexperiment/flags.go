@@ -109,6 +109,9 @@ type Flags struct {
 	// GreenTeaGC enables the Green Tea GC implementation.
 	GreenTeaGC bool
 
+	// DCT8GC enables the DCT8 generational sticky-mark + SIMD wavefront collector.
+	DCT8GC bool
+
 	// RandomizedHeapBase64 enables heap base address randomization on 64-bit
 	// platforms.
 	RandomizedHeapBase64 bool

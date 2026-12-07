@@ -378,6 +378,13 @@ type workType struct {
 	// (and thus 8-byte alignment even on 32-bit architectures).
 	bytesMarked uint64
 
+	// DCT8 generational minor/major cycle state.
+	dct8SkippedScan   atomic.Uint64
+	dct8HadFinRevived atomic.Uint32
+	dct8MajorCooldown uint32
+	dct8Minor         bool
+	dct8WasMinor      bool
+
 	markrootNext atomic.Uint32 // next markroot job
 	markrootJobs atomic.Uint32 // number of markroot jobs
 
@@ -857,6 +864,8 @@ func gcStart(trigger gcTrigger) {
 	clearpools()
 
 	work.cycles.Add(1)
+	work.dct8Minor = dct8ShouldRunMinor(trigger)
+	work.dct8SkippedScan.Store(0)
 
 	// Assists and workers can start the moment we start
 	// the world.
@@ -1417,6 +1426,8 @@ func gcMarkTermination(stw worldStop) {
 		}
 
 		// marking is complete so we can turn the write barrier off
+		work.dct8WasMinor = work.dct8Minor
+		dct8ClearCards()
 		setGCPhase(_GCoff)
 
 		// Advance the heap profiling cycle so that allocations leading

@@ -24,6 +24,7 @@ package runtime
 
 import (
 	"internal/goarch"
+	"internal/goexperiment"
 	"internal/runtime/atomic"
 	"unsafe"
 )
@@ -242,6 +243,9 @@ func wbBufFlush1(pp *p) {
 		}
 		obj, span, objIndex := findObject(ptr, 0, 0)
 		if obj == 0 {
+			continue
+		}
+		if goexperiment.DCT8GC && work.dct8Minor && span.dct8IsOldObj(objIndex) {
 			continue
 		}
 		// TODO: Consider making two passes where the first
