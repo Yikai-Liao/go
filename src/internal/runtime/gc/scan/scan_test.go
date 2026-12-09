@@ -13,7 +13,6 @@ import (
 	"math/bits"
 	"math/rand/v2"
 	"slices"
-	"sync"
 	"testing"
 	"unsafe"
 )
@@ -78,36 +77,29 @@ func testObjs(t *testing.T, f func(t *testing.T, sizeClass int, objMask *gc.ObjM
 	}
 }
 
-var dataCacheSizes = sync.OnceValue(func() []uintptr {
-	cs := cpu.DataCacheSizes()
-	for i, c := range cs {
-		fmt.Printf("# L%d cache: %d (%d Go pages)\n", i+1, c, c/gc.PageSize)
-	}
-	return cs
-})
-
 func BenchmarkScanSpanPacked(b *testing.B) {
 	benchmarkCacheSizes(b, benchmarkScanSpanPackedAllSizeClasses)
 }
 
 func benchmarkCacheSizes(b *testing.B, fn func(b *testing.B, heapPages int)) {
-	cacheSizes := dataCacheSizes()
-	b.Run("cache=tiny/pages=1", func(b *testing.B) {
-		fn(b, 1)
-	})
-	for i, cacheBytes := range cacheSizes {
-		pages := int(cacheBytes*3/4) / gc.PageSize
-		b.Run(fmt.Sprintf("cache=L%d/pages=%d", i+1, pages), func(b *testing.B) {
-			fn(b, pages)
+	// Representative working-set sizes spanning cache levels and main memory.
+	// Using fixed sizes keeps benchmark sub-tests available across platforms
+	// without needing OS-specific cache probing.
+	tiers := []struct {
+		name  string
+		pages int
+	}{
+		{"tiny", 1},
+		{"L1", (24 << 10) / gc.PageSize},
+		{"L2", (192 << 10) / gc.PageSize},
+		{"L3", (4 << 20) / gc.PageSize},
+		{"ram", (64 << 20) / gc.PageSize},
+	}
+	for _, tier := range tiers {
+		b.Run(fmt.Sprintf("cache=%s/pages=%d", tier.name, tier.pages), func(b *testing.B) {
+			fn(b, tier.pages)
 		})
 	}
-	if len(cacheSizes) == 0 {
-		return
-	}
-	ramPages := int(cacheSizes[len(cacheSizes)-1]*3/2) / gc.PageSize
-	b.Run(fmt.Sprintf("cache=ram/pages=%d", ramPages), func(b *testing.B) {
-		fn(b, ramPages)
-	})
 }
 
 func benchmarkScanSpanPackedAllSizeClasses(b *testing.B, nPages int) {
